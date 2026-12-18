@@ -1,0 +1,138 @@
+# OpenHydroNet on Krishna (pyhydro data) - ZONED (semi-distributed) inputs: 4 equal-area flow-distance bands per gauge
+# One model for all 30 gauges (regional). Hindcast LSTM reads the past 365 days of IMD forcing,
+# forecast LSTM predicts the next 7 days from "perfect forecasts" (observed IMD forcing of those days).
+# time_step 1 in the results = same-day flow = a pure simulation, comparable to the pyhydro runs.
+# Same train/test years as the pyhydro LLSTM/DLSTM runs.
+#
+# Paths are relative: run every command from the repository root.
+#   python run_experiments.py configs/<this file> --seeds 1 2 3 4 5     (train + infer)
+#   python run_experiments.py configs/<this file> --cpu                (laptop / no GPU)
+
+experiment_name: krishna_zoned
+run_dir: runs
+logging_level: INFO
+
+# --- data ---------------------------------------------------------------------
+dataset: multimet
+train_basin_file: data/04_krishna/basins_30.txt
+validation_basin_file: data/04_krishna/basins_30.txt
+test_basin_file: data/04_krishna/basins_30.txt
+
+statics_data_dir: data/04_krishna/statics
+targets_data_dir: data/04_krishna/targets
+dynamics_data_dir: data/04_krishna/dynamics
+
+# pyhydro basin_runner periods. Validation only monitors training here (StepLR ignores it).
+train_start_date: 01/06/1985
+train_end_date: 31/05/1995
+validation_start_date: 01/06/1993
+validation_end_date: 31/05/1995
+test_start_date: 01/06/1995
+test_end_date: 31/05/2005
+
+# One shared group for hindcast and forecast: one value per distance band (1 = nearest the gauge).
+# The hindcast reads lead 1 of each past day (= observed IMD), the forecast leads 1..7.
+hindcast_inputs:
+  fczone:
+    [fc_zone_prcp_1, fc_zone_prcp_2, fc_zone_prcp_3, fc_zone_prcp_4,
+     fc_zone_pet_1, fc_zone_pet_2, fc_zone_pet_3, fc_zone_pet_4,
+     fc_zone_tavg_1, fc_zone_tavg_2, fc_zone_tavg_3, fc_zone_tavg_4]
+forecast_inputs:
+  fczone:
+    [fc_zone_prcp_1, fc_zone_prcp_2, fc_zone_prcp_3, fc_zone_prcp_4,
+     fc_zone_pet_1, fc_zone_pet_2, fc_zone_pet_3, fc_zone_pet_4,
+     fc_zone_tavg_1, fc_zone_tavg_2, fc_zone_tavg_3, fc_zone_tavg_4]
+lead_time: 7
+forecast_overlap: 365     # this model runs the forecast LSTM over the whole window (as in the Google example)
+timestep_counter: True
+seq_length: 365
+predict_last_n: 7         # loss on the 7 forecast days
+
+static_attributes:
+  - area_km2
+  - elev_mean
+  - slope_mean
+  - drainage_density
+  - longest_flowpath_km
+  - p_mean
+  - pet_mean
+  - aridity_p_pet
+  - high_prec_freq
+  - high_prec_dur
+  - low_prec_freq
+  - low_prec_dur
+  - trees_frac
+  - crops_frac
+  - built_area_frac
+  - water_frac
+  - curve_number
+  - sand_frac_top
+  - clay_frac_top
+  - soil_awc
+  - geol_permeability
+  - geol_porosity
+  - n_dams
+  - total_storage
+  - irrigation_frac
+  - zone_area_frac_1
+  - zone_area_frac_2
+  - zone_area_frac_3
+  - zone_area_frac_4
+
+target_variables:
+  - streamflow          # mm/day
+clip_targets_to_zero:
+  - streamflow
+
+# --- model --------------------------------------------------------------------
+model: mean_embedding_forecast_lstm
+hidden_size: 256             # --cpu uses 128
+head: regression
+output_activation: linear
+output_dropout: 0.4
+initial_forget_bias: 3
+weight_init_opts: [lstm-ih-xavier, lstm-hh-orthogonal, fc-xavier]
+
+statics_embedding:
+  type: fc
+  hiddens: [100, 100, 20]
+  activation: [tanh, tanh, linear]
+  dropout: 0.0
+hindcast_embedding:
+  type: fc
+  hiddens: [100, 20]
+  activation: [tanh, linear]
+  dropout: 0.0
+forecast_embedding:
+  type: fc
+  hiddens: [20]
+  activation: [linear]
+  dropout: 0.0
+
+# --- training -----------------------------------------------------------------
+device: cuda:0              # --cpu sets cpu
+compile: True               # --cpu sets False (on Windows torch.compile needs the MSVC C++ compiler)
+seed: 1
+optimizer: Adam
+loss: NSE                   # per-gauge normalised, so big and small gauges count equally
+epochs: 30
+batch_size: 256
+max_updates_per_epoch: 500   # --cpu uses 200 (~1.5 s per update on CPU -> about 2.5 h per run)
+learning_rate_strategy: StepLR
+initial_learning_rate: 0.001
+learning_rate_drop_factor: 0.5
+learning_rate_epochs_drop: 10
+clip_gradient_norm: 1
+target_noise_std: 0.005
+
+# --- evaluation ---------------------------------------------------------------
+metrics: [NSE, KGE, Alpha-NSE, Beta-NSE, Pearson-r, FHV, FLV]
+validate_every: 5            # --cpu uses 10 (a validation pass takes ~5 min on CPU)
+validate_n_random_basins: -1
+tester_skip_obs_all_nan: True
+save_weights_every: 5
+log_n_figures: 3
+num_workers: 0
+cache:
+  enabled: True
+  byte_limit: 4000000000

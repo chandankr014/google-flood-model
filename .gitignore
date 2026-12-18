@@ -1,0 +1,11 @@
+# environments
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# large or generated (move data separately, see README)
+data/
+runs/
+scratch/
+comparison_per_gauge.csv
